@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PanScience RAG — Demo UI</title>
+  <style>
+    :root{--bg:#f4f7fb;--card:#ffffff;--accent:#2563eb;--muted:#6b7280;--success:#16a34a}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Inter,ui-sans-serif,system-ui,Arial,Helvetica,sans-serif;background:var(--bg);color:#111}
+    .container{max-width:960px;margin:28px auto;padding:20px}
+    header{display:flex;align-items:center;gap:16px}
+    .logo{background:linear-gradient(135deg,#e6f0ff, #f0f7ff);border-radius:10px;padding:12px}
+    h1{margin:0;font-size:20px}
+    p.lead{margin:6px 0 18px;color:var(--muted)}
+
+    .grid{display:grid;grid-template-columns:1fr 360px;gap:18px}
+    .card{background:var(--card);padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(16,24,40,0.04)}
+
+    .upload-area{border:2px dashed #e6eefc;padding:18px;border-radius:10px;text-align:center}
+    .upload-area.dragover{background:#f0f7ff}
+    .btn{background:var(--accent);color:#fff;border:none;padding:10px 14px;border-radius:8px;cursor:pointer}
+    .btn.secondary{background:#e6eefc;color:var(--accent)}
+    input[type=file]{display:none}
+
+    .metadata{max-height:300px;overflow:auto;padding:6px 0}
+    .doc{padding:8px;border-radius:8px;border:1px solid #f0f2f4;margin-bottom:8px}
+    .meta-key{font-weight:600;color:var(--muted)}
+
+    textarea{width:100%;min-height:120px;padding:10px;border-radius:8px;border:1px solid #e6eefc}
+    .row{display:flex;gap:8px;align-items:center}
+
+    .result{white-space:pre-wrap;background:#0f172a;color:#fff;padding:12px;border-radius:8px;margin-top:12px}
+
+    .small{font-size:13px;color:var(--muted)}
+
+    footer{margin-top:18px;font-size:13px;color:var(--muted)}
+
+    .spinner{width:18px;height:18px;border-radius:50%;border:3px solid rgba(255,255,255,0.2);border-top-color:rgba(255,255,255,0.9);animation:spin .9s linear infinite;display:inline-block}
+    @keyframes spin{to{transform:rotate(360deg)}}
+
+    @media(max-width:900px){.grid{grid-template-columns:1fr;}}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="logo">📚</div>
+      <div>
+        <h1>PanScience RAG — Demo UI</h1>
+        <p class="lead">Upload documents, view metadata, and ask questions. Connects to your local RAG backend at <code>http://localhost:8000</code>.</p>
+      </div>
+    </header>
+
+    <div class="grid" style="margin-top:18px">
+      <div class="card">
+        <section>
+          <h3>1. Upload documents</h3>
+          <div id="uploadArea" class="upload-area">
+            <p id="uploadHint">Drag & drop files here or</p>
+            <div class="row" style="justify-content:center;margin-top:8px">
+              <label class="btn secondary" for="fileInput">Choose files</label>
+              <button class="btn" id="uploadBtn">Upload</button>
+            </div>
+            <input id="fileInput" type="file" multiple />
+          </div>
+          <div id="uploadStatus" class="small" style="margin-top:8px">No uploads yet.</div>
+        </section>
+
+        <hr style="margin:16px 0" />
+
+        <section>
+          <h3>2. Ask questions</h3>
+          <textarea id="question" placeholder="Type a question about the uploaded documents..."></textarea>
+          <div class="row" style="margin-top:8px">
+            <button class="btn" id="askBtn">Ask</button>
+            <button class="btn secondary" id="refreshMeta">Refresh metadata</button>
+            <div id="askSpinner" style="margin-left:8px"></div>
+          </div>
+
+          <div id="answer" class="result" style="display:none"></div>
+        </section>
+      </div>
+
+      <aside class="card">
+        <h3>Documents</h3>
+        <div id="metadata" class="metadata small">No documents yet — click refresh.</div>
+
+        <hr style="margin:12px 0" />
+        <div>
+          <div class="small"><strong>Notes:</strong></div>
+          <ul class="small">
+            <li>Backend must be running at <code>http://localhost:8000</code>.</li>
+            <li>If you open this file directly (file://) and fetch fails, serve it with <code>python -m http.server 5500</code> instead to avoid CORS issues.</li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+
+    <footer>
+      Tip: to serve this with your FastAPI backend, mount it as static files or run a tiny server inside the <code>frontend</code> folder.
+    </footer>
+  </div>
+
+  <script>
+    const API_BASE = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? 'http://localhost:8000' : '';
+    const fileInput = document.getElementById('fileInput');
+    const uploadArea = document.getElementById('uploadArea');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const uploadStatus = document.getElementById('uploadStatus');
+    const refreshMeta = document.getElementById('refreshMeta');
+    const metadataDiv = document.getElementById('metadata');
+    const askBtn = document.getElementById('askBtn');
+    const questionEl = document.getElementById('question');
+    const answerEl = document.getElementById('answer');
+    const askSpinner = document.getElementById('askSpinner');
+
+    let filesToUpload = [];
+
+    function setSpinner(show){
+      askSpinner.innerHTML = show ? '<span class="spinner"></span>' : '';
+    }
+
+    uploadArea.addEventListener('dragover', e => { e.preventDefault(); uploadArea.classList.add('dragover'); uploadHint.textContent = 'Drop files to upload'; });
+    uploadArea.addEventListener('dragleave', e => { uploadArea.classList.remove('dragover'); uploadHint.textContent = 'Drag & drop files here or'; });
+
+    fileInput.addEventListener('change', (e) => {
+      filesToUpload = Array.from(e.target.files);
+      uploadStatus.textContent = filesToUpload.map(f => f.name).join(', ');
+    });
+
+    uploadBtn.addEventListener('click', async () => {
+      if (!filesToUpload.length) return alert('Please choose files to upload');
+      uploadStatus.textContent = 'Uploading...';
+      const fd = new FormData();
+      filesToUpload.forEach(f => fd.append('files', f));
+      try{
+        const res = await fetch(`${API_BASE}/upload`, { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+        uploadStatus.textContent = 'Uploaded: ' + (data.uploaded || JSON.stringify(data));
+        filesToUpload = [];
+        fileInput.value = '';
+        fetchMetadata();
+      }catch(err){
+        console.error(err);
+        uploadStatus.textContent = 'Upload failed: ' + err.message;
+      }
+    });
+
+    refreshMeta.addEventListener('click', fetchMetadata);
+
+    async function fetchMetadata(){
+      metadataDiv.textContent = 'Loading...';
+      try{
+        const res = await fetch(`${API_BASE}/documents`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+        if (!Array.isArray(data) || data.length===0){ metadataDiv.textContent = 'No documents uploaded.'; return; }
+        metadataDiv.innerHTML = '';
+        data.forEach(d =>{
+          const el = document.createElement('div'); el.className='doc';
+          el.innerHTML = `<div><strong>${d.filename || d.name || 'document'}</strong></div>
+                          <div class='small'>Chunks: <span class='meta-key'>${d.num_chunks||d.chunks||d.count||'-'}</span></div>
+                          <div class='small'>Uploaded: ${d.uploaded_at||d.created_at||'-'}</div>`;
+          metadataDiv.appendChild(el);
+        });
+      }catch(err){ metadataDiv.textContent = 'Failed to load metadata: ' + err.message }
+    }
+
+    askBtn.addEventListener('click', async ()=>{
+      const q = questionEl.value.trim();
+      if(!q) return alert('Please type a question');
+      answerEl.style.display='block'; answerEl.textContent=''; setSpinner(true);
+      try{
+        const res = await fetch(`${API_BASE}/query`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({query: q}) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+        setSpinner(false);
+        if(data.answer) answerEl.textContent = data.answer;
+        else if(data.context) answerEl.textContent = data.context;
+        else answerEl.textContent = JSON.stringify(data, null, 2);
+      }catch(err){ setSpinner(false); answerEl.textContent = 'Error: '+err.message }
+    });
+
+    // initial load
+    fetchMetadata();
+  </script>
+</body>
+</html>
